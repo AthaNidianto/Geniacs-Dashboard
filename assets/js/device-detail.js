@@ -1534,6 +1534,8 @@ function openAddWANModal() {
     document.getElementById('add-wan-username-group').style.display = 'none';
     document.getElementById('add-wan-password-group').style.display = 'none';
     document.getElementById('add-wan-service-custom').style.display = 'none';
+    const bindGroup = document.getElementById('add-wan-bind-group');
+    if (bindGroup) bindGroup.style.display = 'none';
 
     // Show modal
     const modal = new bootstrap.Modal(document.getElementById('addWANModal'), { backdrop: false });
@@ -1545,12 +1547,16 @@ function toggleAddWANFields() {
     const usernameGroup = document.getElementById('add-wan-username-group');
     const passwordGroup = document.getElementById('add-wan-password-group');
 
+    const bindGroup = document.getElementById('add-wan-bind-group');
+
     if (connectionType === 'ppp') {
         usernameGroup.style.display = 'block';
         passwordGroup.style.display = 'block';
+        if (bindGroup) bindGroup.style.display = 'block';
     } else {
         usernameGroup.style.display = 'none';
         passwordGroup.style.display = 'none';
+        if (bindGroup) bindGroup.style.display = 'none';
     }
 }
 
@@ -1612,7 +1618,8 @@ async function confirmAddWAN() {
             connection_type: connectionType,
             name: connectionName,
             parameters: parameters,
-            no_vlan: forceNoVlan
+            no_vlan: forceNoVlan,
+            auto_bind_lan: connectionType === 'ppp' && !!(document.getElementById('add-wan-bindlan') && document.getElementById('add-wan-bindlan').checked)
         })
     });
 

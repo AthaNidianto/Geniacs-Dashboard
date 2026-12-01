@@ -315,6 +315,14 @@
                             <option value="false">Disabled</option>
                         </select>
                     </div>
+
+                    <div class="mb-3" id="add-wan-bind-group" style="display:none;">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="add-wan-bindlan" checked>
+                            <label class="form-check-label" for="add-wan-bindlan">Bind otomatis ke semua port LAN (LAN 1-4)</label>
+                            <div class="form-text">Hanya untuk PPPoE. Port diambil dari data ONU, jadi nggak perlu login web ONU. Kalau port itu sudah ter-bind ke WAN lain, ONU bisa menolak atau memindahkannya.</div>
+                        </div>
+                    </div>
                 </form>
             </div>
             <div class="modal-footer">

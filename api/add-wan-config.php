@@ -39,6 +39,7 @@ $requestedSlot = intval($input['connection_index'] ?? 0);
 $connectionType = strtolower($input['connection_type']); // "ppp" or "ip"
 $connectionName = $input['name'] ?? '';
 $parameters = $input['parameters'];
+$autoBindLan = ($connectionType === 'ppp') && !empty($input['auto_bind_lan']);   // PPPoE: bind otomatis ke semua port LAN
 $noVlan = !empty($input['no_vlan']);   // "Paksa tanpa VLAN": tulis 0 ke parameter VLAN (hanya kalau VLAN tidak diisi)
 
 // Validate connection type
@@ -132,6 +133,24 @@ if ($isHuawei) {
 }
 
 $basePath = "{$wcdRoot}.{$slot}.{$subKey}.{$instance}";
+
+// Bind otomatis ke port LAN (tanpa perlu login web ONU). Port diambil dari data ONU, maksimal 4;
+// kalau datanya belum ada dipakai LAN 1-4. Nilai manual dari frontend (X_CT-COM_LanInterface) didahulukan.
+$autoBoundLan = [];
+if ($autoBindLan && empty($parameters['X_CT-COM_LanInterface'])) {
+    $lanRes = $genieacs->getDevices(['_id' => $deviceId], 1, 0, 'InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig');
+    $lanCfg = $lanRes['data'][0]['InternetGatewayDevice']['LANDevice']['1']['LANEthernetInterfaceConfig'] ?? [];
+    $lanIdx = array_map('intval', array_filter(array_keys((array)$lanCfg), 'ctype_digit'));
+    sort($lanIdx);
+    $lanIdx = array_slice($lanIdx, 0, 4);
+    if (!$lanIdx) {
+        $lanIdx = [1, 2, 3, 4];
+    }
+    $autoBoundLan = $lanIdx;
+    $parameters['X_CT-COM_LanInterface'] = implode(',', array_map(function ($i) {
+        return "InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig.{$i}";
+    }, $lanIdx));
+}
 
 // Susun parameter dengan nama sesuai vendor
 $genieParams = [];
@@ -281,8 +300,10 @@ foreach ($tasks as $i => $task) {
 }
 
 wanResponse(true, 'Perintah WAN dikirim ke ONU. Data akan muncul setelah ONU memproses (sekitar 1 menit).'
+    . ($autoBoundLan ? ' Binding LAN ' . implode(',', $autoBoundLan) . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
     . ($noVlanApplied ? ' VLAN dikosongkan (0); cek kartu WAN setelah ONU memproses, kalau VLAN masih terisi berarti firmware menolak nilai 0.' : ''), [
     'no_vlan_requested' => $noVlanApplied,
+    'auto_bound_lan' => $autoBoundLan,
     'task_status' => 'queued',
     'vendor' => $isHuawei ? 'huawei' : 'zte',
     'connection_index' => $slot,
