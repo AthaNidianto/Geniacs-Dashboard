@@ -105,9 +105,9 @@ $subKey = ($connectionType === 'ppp') ? 'WANPPPConnection' : 'WANIPConnection';
 $devRes = $genieacs->getDevices(['_id' => $deviceId], 1, 0, $wcdRoot);
 $wcd = $devRes['data'][0]['InternetGatewayDevice']['WANDevice']['1']['WANConnectionDevice'] ?? [];
 
-// Deteksi vendor: Huawei punya parameter X_HW_*, atau ID perangkat HG8*/HUAWEI
+// Deteksi vendor: Huawei punya parameter X_HW_*, atau ID perangkat HG8*/EG8*/HUAWEI/OUI 00259E
 $isHuawei = (strpos(json_encode($wcd), 'X_HW_') !== false)
-    || (bool)preg_match('/HG8|HUAWEI/i', rawurldecode($deviceId));
+    || (bool)preg_match('/[EH]G8|HUAWEI|^00259E-/i', rawurldecode($deviceId));
 
 // Slot (WANConnectionDevice) yang ada
 $slots = array_values(array_filter(array_keys($wcd), function ($k) {
@@ -286,7 +286,11 @@ $uintLeaf = ['X_HW_VLAN', 'X_CT-COM_VLANID'];
 $values = [];
 foreach ($genieParams as $fullPath => $val) {
     $leaf = substr($fullPath, strrpos($fullPath, '.') + 1);
-    if (in_array($leaf, $boolLeaf, true) || preg_match('/^(Lan|SSID)\d+Enable$/', $leaf)) {
+    if (preg_match('/^(Lan|SSID)\d+Enable$/', $leaf)) {
+        // X_HW_LANBIND di Huawei bertipe angka (0/1), bukan boolean: xsd:boolean ditolak ONU (9007).
+        $type = 'xsd:unsignedInt';
+        $val = filter_var($val, FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
+    } elseif (in_array($leaf, $boolLeaf, true)) {
         $type = 'xsd:boolean';
         $val = filter_var($val, FILTER_VALIDATE_BOOLEAN);
     } elseif (in_array($leaf, $uintLeaf, true)) {
