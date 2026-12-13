@@ -191,6 +191,13 @@ if ($autoBindLan && empty($parameters['X_CT-COM_LanInterface'])) {
     }
 
     $ssidIdx = numericKeys($lanRoot['WLANConfiguration'] ?? []);
+    if ($isHuawei) {
+        // Huawei menolak bind ke SSID yang nonaktif (kotaknya abu-abu di web ONU). Hanya SSID aktif yang dibind.
+        $ssidIdx = array_values(array_filter($ssidIdx, function ($i) use ($lanRoot) {
+            $en = $lanRoot['WLANConfiguration'][$i]['Enable']['_value'] ?? $lanRoot['WLANConfiguration'][(string)$i]['Enable']['_value'] ?? null;
+            return $en === true || $en === 1 || $en === '1' || $en === 'true';
+        }));
+    }
     $ssidIdx = array_values(array_filter($ssidIdx, function ($i) { return $i >= 1 && $i <= 8; }));
 
     $autoBoundLan = $lanIdx;
@@ -292,7 +299,28 @@ foreach ($genieParams as $fullPath => $val) {
     $values[] = [$fullPath, $val, $type];
 }
 if ($isHuawei) {
-    $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => $values];
+    // Binding LAN/SSID dikirim terpisah dari parameter inti: kalau ONU menolak satu bind,
+    // pembuatan WAN dan bind lainnya tidak ikut batal. LAN dalam satu paket, tiap SSID satu paket.
+    $hwCore = [];
+    $hwLan = [];
+    $hwSsid = [];
+    foreach ($values as $v) {
+        $leaf = substr($v[0], strrpos($v[0], '.') + 1);
+        if (preg_match('/^Lan\d+Enable$/', $leaf)) {
+            $hwLan[] = $v;
+        } elseif (preg_match('/^SSID\d+Enable$/', $leaf)) {
+            $hwSsid[] = $v;
+        } else {
+            $hwCore[] = $v;
+        }
+    }
+    $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => $hwCore];
+    if ($hwLan) {
+        $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => $hwLan];
+    }
+    foreach ($hwSsid as $v) {
+        $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => [$v]];
+    }
 } else {
     // ZTE menolak SELURUH perintah (cwmp.9003) kalau satu parameter saja ditolak.
     // Parameter inti dikirim satu paket, parameter tambahan (service/VLAN/bind) dikirim
