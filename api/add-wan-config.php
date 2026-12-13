@@ -390,15 +390,52 @@ foreach ($tasks as $i => $task) {
     }
 }
 
+// Huawei: kirim binding LAN/SSID di sesi TR-069 TERPISAH, sesudah WAN selesai dibuat.
+// Task terakhir dengan connection request dibalas 200 kalau ONU sudah selesai memprosesnya (202 = belum),
+// jadi 200 berarti WAN sudah ada. Binding yang digabung dengan pembuatan WAN ditimpa ONU (kembali 0 tanpa fault).
+// Kalau ONU belum merespons (bukan 200), bind_deferred dikembalikan dan frontend mencoba lewat api/bind-wan.php.
+$bindSentNow = false;
+if ($bindDeferred && intval($res['http_code'] ?? 0) === 200) {
+    $bBase = $bindDeferred['path'] . '.X_HW_LANBIND.';
+    $bTasks = [];
+    if ($bindDeferred['lan']) {
+        $bv = [];
+        foreach ($bindDeferred['lan'] as $i) {
+            $bv[] = [$bBase . "Lan{$i}Enable", 1, 'xsd:unsignedInt'];
+        }
+        $bTasks[] = ['name' => 'setParameterValues', 'parameterValues' => $bv];
+    }
+    foreach ($bindDeferred['ssid'] as $i) {
+        $bTasks[] = ['name' => 'setParameterValues', 'parameterValues' => [[$bBase . "SSID{$i}Enable", 1, 'xsd:unsignedInt']]];
+    }
+    $bTasks[] = ['name' => 'refreshObject', 'objectName' => $bindDeferred['path'] . '.X_HW_LANBIND'];
+    $bLast = count($bTasks) - 1;
+    $bindSentNow = true;
+    foreach ($bTasks as $i => $bt) {
+        $bres = $genieacs->queueTask($deviceId, $bt, $i === $bLast);
+        error_log(sprintf('[add-wan] bind task %d (%s) -> http=%s %.2fs', $i, $bt['name'], $bres['http_code'] ?? '-', microtime(true) - $tStart));
+        if (empty($bres['success'])) {
+            $bindSentNow = false;
+            break;
+        }
+    }
+    if ($bindSentNow) {
+        $bindSent = $bindDeferred;
+        $bindDeferred = null;
+    }
+}
+
 wanResponse(true, 'Perintah WAN dikirim ke ONU. Data akan muncul setelah ONU memproses (sekitar 1 menit).'
     . (($manualBound && !$isHuawei) ? ' Binding ' . implode(', ', $manualBound) . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
-    . ($bindDeferred ? ' Binding LAN/SSID akan dikirim otomatis setelah WAN terbentuk (sekitar 30 detik).' : '')
+    . (!empty($bindSent) ? ' Binding LAN ' . implode(',', $bindSent['lan']) . ($bindSent['ssid'] ? ' + SSID ' . implode(',', $bindSent['ssid']) : '') . ' dikirim di sesi terpisah; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
+    . ($bindDeferred ? ' Binding LAN/SSID akan dikirim otomatis setelah WAN terbentuk (sekitar 30 detik); biarkan halaman ini terbuka.' : '')
     . (($autoBoundLan && !$isHuawei) ? ' Binding LAN ' . implode(',', $autoBoundLan) . ($autoBoundSsid ? ' + SSID ' . implode(',', $autoBoundSsid) : ' (SSID WiFi tidak terbaca di data ONU, WiFi belum di-bind)') . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
     . ($noVlanApplied ? ' VLAN dikosongkan (0); cek kartu WAN setelah ONU memproses, kalau VLAN masih terisi berarti firmware menolak nilai 0.' : ''), [
     'no_vlan_requested' => $noVlanApplied,
     'auto_bound_lan' => $autoBoundLan,
     'auto_bound_ssid' => $autoBoundSsid,
     'bind_deferred' => $bindDeferred,
+    'bind_sent' => $bindSent ?? null,
     'manual_bound' => array_values($manualBound),
     'task_status' => 'queued',
     'vendor' => $isHuawei ? 'huawei' : 'zte',
