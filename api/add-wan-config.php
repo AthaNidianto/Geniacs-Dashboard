@@ -303,28 +303,18 @@ foreach ($genieParams as $fullPath => $val) {
     $values[] = [$fullPath, $val, $type];
 }
 if ($isHuawei) {
-    // Binding LAN/SSID dikirim terpisah dari parameter inti: kalau ONU menolak satu bind,
-    // pembuatan WAN dan bind lainnya tidak ikut batal. LAN dalam satu paket, tiap SSID satu paket.
+    // Binding LAN/SSID TIDAK dikirim di sesi pembuatan WAN: ONU Huawei menimpa binding itu saat
+    // menyelesaikan WAN (nilai kembali 0 tanpa fault). Binding dikirim belakangan lewat
+    // api/bind-wan.php, di sesi terpisah, yang dipicu frontend setelah WAN terbentuk.
     $hwCore = [];
-    $hwLan = [];
-    $hwSsid = [];
     foreach ($values as $v) {
         $leaf = substr($v[0], strrpos($v[0], '.') + 1);
-        if (preg_match('/^Lan\d+Enable$/', $leaf)) {
-            $hwLan[] = $v;
-        } elseif (preg_match('/^SSID\d+Enable$/', $leaf)) {
-            $hwSsid[] = $v;
-        } else {
-            $hwCore[] = $v;
+        if (preg_match('/^(Lan|SSID)\d+Enable$/', $leaf)) {
+            continue;
         }
+        $hwCore[] = $v;
     }
     $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => $hwCore];
-    if ($hwLan) {
-        $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => $hwLan];
-    }
-    foreach ($hwSsid as $v) {
-        $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => [$v]];
-    }
 } else {
     // ZTE menolak SELURUH perintah (cwmp.9003) kalau satu parameter saja ditolak.
     // Parameter inti dikirim satu paket, parameter tambahan (service/VLAN/bind) dikirim
@@ -345,6 +335,23 @@ if ($isHuawei) {
     }
     foreach ($extras as $v) {
         $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => [$v]];
+    }
+}
+
+// Huawei: daftar bind yang ditunda (dikirim frontend ke api/bind-wan.php setelah WAN terbentuk)
+$bindDeferred = null;
+if ($isHuawei) {
+    $dLan = [];
+    $dSsid = [];
+    foreach ($genieParams as $fullPath => $val) {
+        if (preg_match('/X_HW_LANBIND\.Lan(\d+)Enable$/', $fullPath, $m)) {
+            $dLan[] = intval($m[1]);
+        } elseif (preg_match('/X_HW_LANBIND\.SSID(\d+)Enable$/', $fullPath, $m)) {
+            $dSsid[] = intval($m[1]);
+        }
+    }
+    if ($dLan || $dSsid) {
+        $bindDeferred = ['path' => $basePath, 'lan' => $dLan, 'ssid' => $dSsid];
     }
 }
 
@@ -384,12 +391,14 @@ foreach ($tasks as $i => $task) {
 }
 
 wanResponse(true, 'Perintah WAN dikirim ke ONU. Data akan muncul setelah ONU memproses (sekitar 1 menit).'
-    . ($manualBound ? ' Binding ' . implode(', ', $manualBound) . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
-    . ($autoBoundLan ? ' Binding LAN ' . implode(',', $autoBoundLan) . ($autoBoundSsid ? ' + SSID ' . implode(',', $autoBoundSsid) : ' (SSID WiFi tidak terbaca di data ONU, WiFi belum di-bind)') . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
+    . (($manualBound && !$isHuawei) ? ' Binding ' . implode(', ', $manualBound) . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
+    . ($bindDeferred ? ' Binding LAN/SSID akan dikirim otomatis setelah WAN terbentuk (sekitar 30 detik).' : '')
+    . (($autoBoundLan && !$isHuawei) ? ' Binding LAN ' . implode(',', $autoBoundLan) . ($autoBoundSsid ? ' + SSID ' . implode(',', $autoBoundSsid) : ' (SSID WiFi tidak terbaca di data ONU, WiFi belum di-bind)') . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
     . ($noVlanApplied ? ' VLAN dikosongkan (0); cek kartu WAN setelah ONU memproses, kalau VLAN masih terisi berarti firmware menolak nilai 0.' : ''), [
     'no_vlan_requested' => $noVlanApplied,
     'auto_bound_lan' => $autoBoundLan,
     'auto_bound_ssid' => $autoBoundSsid,
+    'bind_deferred' => $bindDeferred,
     'manual_bound' => array_values($manualBound),
     'task_status' => 'queued',
     'vendor' => $isHuawei ? 'huawei' : 'zte',

@@ -1534,8 +1534,10 @@ function openAddWANModal() {
     document.getElementById('add-wan-username-group').style.display = 'none';
     document.getElementById('add-wan-password-group').style.display = 'none';
     document.getElementById('add-wan-service-custom').style.display = 'none';
-    const bindGroup = document.getElementById('add-wan-bind-group');
-    if (bindGroup) bindGroup.style.display = 'none';
+    populateAddWANBindOptions();
+    const bindMode = document.getElementById('add-wan-bindmode');
+    if (bindMode) { bindMode.value = 'none'; }   // tipe awal belum dipilih
+    toggleAddWANBindMode();
 
     // Show modal
     const modal = new bootstrap.Modal(document.getElementById('addWANModal'), { backdrop: false });
@@ -1547,17 +1549,55 @@ function toggleAddWANFields() {
     const usernameGroup = document.getElementById('add-wan-username-group');
     const passwordGroup = document.getElementById('add-wan-password-group');
 
-    const bindGroup = document.getElementById('add-wan-bind-group');
+    const bindMode = document.getElementById('add-wan-bindmode');
 
     if (connectionType === 'ppp') {
         usernameGroup.style.display = 'block';
         passwordGroup.style.display = 'block';
-        if (bindGroup) bindGroup.style.display = 'block';
     } else {
         usernameGroup.style.display = 'none';
         passwordGroup.style.display = 'none';
-        if (bindGroup) bindGroup.style.display = 'none';
     }
+
+    // Opsi "Otomatis" hanya untuk PPPoE; default PPPoE = otomatis, selain itu tanpa binding
+    if (bindMode) {
+        const autoOpt = bindMode.querySelector('option[value="auto"]');
+        if (autoOpt) { autoOpt.disabled = connectionType !== 'ppp'; autoOpt.hidden = connectionType !== 'ppp'; }
+        bindMode.value = connectionType === 'ppp' ? 'auto' : 'none';
+        toggleAddWANBindMode();
+    }
+}
+
+// Daftar port LAN dan SSID untuk binding manual, diambil dari data ONU yang sedang dibuka
+function populateAddWANBindOptions() {
+    const lanBox = document.getElementById('add-wan-bind-lan');
+    const ssidBox = document.getElementById('add-wan-bind-ssid');
+    if (!lanBox || !ssidBox) return;
+
+    const ports = (currentLanDevice && currentLanDevice.lan_ports) || [];
+    let lanIdx = ports.map(p => Number(p.index)).filter(n => n >= 1 && n <= 8);
+    if (!lanIdx.length) lanIdx = [1, 2, 3, 4];
+    lanBox.innerHTML = lanIdx.map(i =>
+        '<div class="form-check"><input class="form-check-input add-wan-bind-lan" type="checkbox" value="' + i + '" id="add-wan-bind-lan-' + i + '">' +
+        '<label class="form-check-label" for="add-wan-bind-lan-' + i + '">LAN ' + i + '</label></div>'
+    ).join('');
+
+    const seen = {};
+    const nets = currentWifiNetworks.concat(currentWifiInactive).filter(n => {
+        if (seen[n.index]) return false;
+        seen[n.index] = true;
+        return true;
+    }).sort((a, b) => a.index - b.index);
+    ssidBox.innerHTML = nets.length ? nets.map(n =>
+        '<div class="form-check"><input class="form-check-input add-wan-bind-ssid" type="checkbox" value="' + n.index + '" id="add-wan-bind-ssid-' + n.index + '">' +
+        '<label class="form-check-label" for="add-wan-bind-ssid-' + n.index + '">' + escHtmlWifi(n.band) + ' · ' + escHtmlWifi(n.ssid) + ' (WLAN ' + n.index + ')</label></div>'
+    ).join('') : '<span class="text-muted small">Data SSID belum terbaca dari ONU.</span>';
+}
+
+function toggleAddWANBindMode() {
+    const mode = document.getElementById('add-wan-bindmode');
+    const box = document.getElementById('add-wan-bind-manual');
+    if (mode && box) box.style.display = mode.value === 'manual' ? 'block' : 'none';
 }
 
 async function confirmAddWAN() {
@@ -1576,6 +1616,18 @@ async function confirmAddWAN() {
     const serviceList = document.getElementById('add-wan-service').value;
     const vlanId = parseInt(document.getElementById('add-wan-vlan').value);
     const natEnabled = document.getElementById('add-wan-nat').value === 'true';
+
+    // Binding: otomatis (PPPoE), manual (centang sendiri), atau tanpa binding
+    const bindMode = (document.getElementById('add-wan-bindmode') || {}).value || 'none';
+    const bindInterfaces = [];
+    if (bindMode === 'manual') {
+        document.querySelectorAll('.add-wan-bind-lan:checked').forEach(c => bindInterfaces.push({ type: 'lan', index: Number(c.value) }));
+        document.querySelectorAll('.add-wan-bind-ssid:checked').forEach(c => bindInterfaces.push({ type: 'ssid', index: Number(c.value) }));
+        if (!bindInterfaces.length) {
+            showToast('Pilih minimal satu LAN atau SSID, atau ganti ke "Tanpa binding".', 'warning');
+            return;
+        }
+    }
 
     // Build parameters
     const parameters = {
@@ -1619,7 +1671,8 @@ async function confirmAddWAN() {
             name: connectionName,
             parameters: parameters,
             no_vlan: forceNoVlan,
-            auto_bind_lan: connectionType === 'ppp' && !!(document.getElementById('add-wan-bindlan') && document.getElementById('add-wan-bindlan').checked)
+            auto_bind_lan: connectionType === 'ppp' && bindMode === 'auto',
+            bind_interfaces: bindInterfaces
         })
     });
 
@@ -1628,9 +1681,39 @@ async function confirmAddWAN() {
     if (result && result.success) {
         showToast(result.message || 'WAN connection created successfully!', 'success');
         setTimeout(loadDeviceDetail, 2000);
+        // Huawei: binding dikirim di sesi terpisah setelah WAN terbentuk (kalau digabung ONU menimpanya)
+        if (result.bind_deferred) {
+            sendDeferredWanBind(deviceId, result.bind_deferred);
+        }
     } else {
         showToast(result.message || 'Failed to create WAN connection', 'danger');
     }
+}
+
+// Kirim binding LAN/SSID setelah WAN terbentuk. Tunggu ONU memproses pembuatan WAN (~30 dtk),
+// lalu coba tiap 15 dtk sampai WAN terbaca di GenieACS (maks 6 kali).
+function sendDeferredWanBind(deviceId, bind, attempt) {
+    attempt = attempt || 0;
+    const delay = attempt === 0 ? 30000 : 15000;
+    setTimeout(async () => {
+        let res = null;
+        try {
+            res = await fetchAPI('/api/bind-wan.php', {
+                method: 'POST',
+                body: JSON.stringify({ device_id: deviceId, connection_path: bind.path, lan: bind.lan, ssid: bind.ssid })
+            });
+        } catch (e) {
+            res = null;
+        }
+        if (res && res.success) {
+            showToast(res.message + '. Cek kolom binding di kartu WAN setelah ONU memproses.', 'success');
+            setTimeout(loadDeviceDetail, 25000);
+        } else if (res && res.ready === false && attempt < 6) {
+            sendDeferredWanBind(deviceId, bind, attempt + 1);
+        } else {
+            showToast((res && res.message) || 'Binding LAN/SSID gagal dikirim', 'danger');
+        }
+    }, delay);
 }
 
 function openDeleteWANModal(wanData) {
