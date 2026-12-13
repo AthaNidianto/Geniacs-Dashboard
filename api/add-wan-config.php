@@ -98,6 +98,12 @@ $genieacs = new GenieACS(
 );
 
 $tStart = microtime(true);
+error_log(sprintf('[add-wan] input type=%s auto_bind_lan=%s bind_interfaces=%s no_vlan=%s',
+    $connectionType,
+    var_export($input['auto_bind_lan'] ?? null, true),
+    json_encode($input['bind_interfaces'] ?? null),
+    var_export($input['no_vlan'] ?? null, true)
+));
 
 // Baca WAN yang sudah ada di ONU (dari data yang tersimpan di GenieACS)
 $wcdRoot = 'InternetGatewayDevice.WANDevice.1.WANConnectionDevice';
