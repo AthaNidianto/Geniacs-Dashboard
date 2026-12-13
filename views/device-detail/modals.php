@@ -316,12 +316,22 @@
                         </select>
                     </div>
 
-                    <div class="mb-3" id="add-wan-bind-group" style="display:none;">
-                        <div class="form-check">
-                            <input class="form-check-input" type="checkbox" id="add-wan-bindlan" checked>
-                            <label class="form-check-label" for="add-wan-bindlan">Bind otomatis ke semua port LAN (LAN 1-4)</label>
-                            <div class="form-text">Hanya untuk PPPoE. Port diambil dari data ONU, jadi nggak perlu login web ONU. Kalau port itu sudah ter-bind ke WAN lain, ONU bisa menolak atau memindahkannya.</div>
+                    <div class="mb-3" id="add-wan-bind-group">
+                        <label class="form-label">
+                            <i class="bi bi-diagram-3"></i> Binding LAN / SSID
+                        </label>
+                        <select class="form-select" id="add-wan-bindmode" onchange="toggleAddWANBindMode()">
+                            <option value="auto">Otomatis: semua LAN (1-4) + semua SSID WiFi</option>
+                            <option value="manual">Manual: pilih sendiri</option>
+                            <option value="none">Tanpa binding</option>
+                        </select>
+                        <div id="add-wan-bind-manual" class="border rounded p-2 mt-2" style="display:none;">
+                            <div class="small text-muted mb-1">Port LAN</div>
+                            <div id="add-wan-bind-lan" class="d-flex flex-wrap gap-3"></div>
+                            <div class="small text-muted mt-2 mb-1">SSID WiFi</div>
+                            <div id="add-wan-bind-ssid" class="d-flex flex-column gap-1"></div>
                         </div>
+                        <div class="form-text">Otomatis hanya untuk PPPoE. Daftar port dan SSID diambil dari data ONU, jadi nggak perlu login web ONU. Kalau port itu sudah ter-bind ke WAN lain, ONU bisa menolak atau memindahkannya.</div>
                     </div>
                 </form>
             </div>

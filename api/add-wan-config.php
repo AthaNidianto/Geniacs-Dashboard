@@ -26,6 +26,19 @@ function wanResponse($success, $message, $extra = []) {
     jsonResponse(array_merge(['success' => $success, 'message' => $message], $extra));
 }
 
+// Kunci numerik dari array hasil json_decode. Kunci "1","2" berubah jadi int di PHP, dan
+// ctype_digit() mengembalikan false untuk int, jadi harus dicast ke string dulu.
+function numericKeys($arr) {
+    $out = [];
+    foreach ((array)$arr as $k => $_) {
+        if (ctype_digit((string)$k)) {
+            $out[] = intval($k);
+        }
+    }
+    sort($out);
+    return $out;
+}
+
 // Get POST data
 $input = json_decode(file_get_contents('php://input'), true);
 
@@ -39,7 +52,7 @@ $requestedSlot = intval($input['connection_index'] ?? 0);
 $connectionType = strtolower($input['connection_type']); // "ppp" or "ip"
 $connectionName = $input['name'] ?? '';
 $parameters = $input['parameters'];
-$autoBindLan = ($connectionType === 'ppp') && !empty($input['auto_bind_lan']);   // PPPoE: bind otomatis ke semua port LAN
+$autoBindLan = ($connectionType === 'ppp') && !empty($input['auto_bind_lan']);   // PPPoE: bind otomatis ke semua port LAN + SSID WiFi
 $noVlan = !empty($input['no_vlan']);   // "Paksa tanpa VLAN": tulis 0 ke parameter VLAN (hanya kalau VLAN tidak diisi)
 
 // Validate connection type
@@ -110,7 +123,7 @@ if ($isHuawei) {
     $hasConnInRequested = $requestedSlot > 0
         && isset($wcd[(string)$requestedSlot][$subKey])
         && is_array($wcd[(string)$requestedSlot][$subKey])
-        && count(array_filter(array_keys($wcd[(string)$requestedSlot][$subKey]), 'ctype_digit')) > 0;
+        && count(numericKeys($wcd[(string)$requestedSlot][$subKey])) > 0;
 
     if ($requestedSlot > 0 && in_array($requestedSlot, $slots, true) && !$hasConnInRequested) {
         $slot = $requestedSlot;
@@ -127,29 +140,68 @@ if ($isHuawei) {
     }
     $existingInst = [];
     if (isset($wcd[(string)$slot][$subKey]) && is_array($wcd[(string)$slot][$subKey])) {
-        $existingInst = array_map('intval', array_filter(array_keys($wcd[(string)$slot][$subKey]), 'ctype_digit'));
+        $existingInst = numericKeys($wcd[(string)$slot][$subKey]);
     }
     $instance = $existingInst ? max($existingInst) + 1 : 1;
 }
 
 $basePath = "{$wcdRoot}.{$slot}.{$subKey}.{$instance}";
 
-// Bind otomatis ke port LAN (tanpa perlu login web ONU). Port diambil dari data ONU, maksimal 4;
-// kalau datanya belum ada dipakai LAN 1-4. Nilai manual dari frontend (X_CT-COM_LanInterface) didahulukan.
+// Binding manual: daftar {type: lan|ssid, index: 1-8} yang dipilih user. Menang atas bind otomatis.
+$manualBound = [];
+if (!empty($input['bind_interfaces']) && is_array($input['bind_interfaces']) && empty($parameters['X_CT-COM_LanInterface'])) {
+    $paths = [];
+    foreach ($input['bind_interfaces'] as $bi) {
+        $type = is_array($bi) ? ($bi['type'] ?? '') : '';
+        $idx = is_array($bi) ? intval($bi['index'] ?? 0) : 0;
+        if (!in_array($type, ['lan', 'ssid'], true) || $idx < 1 || $idx > 8) {
+            wanResponse(false, 'bind_interfaces tidak valid (type lan/ssid, index 1-8)');
+        }
+        $key = $type . $idx;
+        if (isset($manualBound[$key])) {
+            continue;
+        }
+        $manualBound[$key] = ($type === 'lan' ? 'LAN ' : 'SSID ') . $idx;
+        $paths[] = ($type === 'lan')
+            ? "InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig.{$idx}"
+            : "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{$idx}";
+    }
+    if ($paths) {
+        $parameters['X_CT-COM_LanInterface'] = implode(',', $paths);
+    }
+}
+
+// Bind otomatis: semua port LAN (maks 4) + semua SSID WiFi yang ada di ONU (2.4G dan 5G).
+// Tanpa SSID, WiFi tidak punya jalur ke WAN ini dan klien WiFi tidak dapat internet.
+// Port/SSID diambil dari data ONU; LAN kosong -> LAN 1-4. SSID kosong -> tidak ada yang dibind (tidak ditebak).
+// Nilai manual (X_CT-COM_LanInterface / bind_interfaces) didahulukan.
 $autoBoundLan = [];
+$autoBoundSsid = [];
 if ($autoBindLan && empty($parameters['X_CT-COM_LanInterface'])) {
-    $lanRes = $genieacs->getDevices(['_id' => $deviceId], 1, 0, 'InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig');
-    $lanCfg = $lanRes['data'][0]['InternetGatewayDevice']['LANDevice']['1']['LANEthernetInterfaceConfig'] ?? [];
-    $lanIdx = array_map('intval', array_filter(array_keys((array)$lanCfg), 'ctype_digit'));
-    sort($lanIdx);
+    $bindRes = $genieacs->getDevices(
+        ['_id' => $deviceId], 1, 0,
+        'InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig,InternetGatewayDevice.LANDevice.1.WLANConfiguration'
+    );
+    $lanRoot = $bindRes['data'][0]['InternetGatewayDevice']['LANDevice']['1'] ?? [];
+
+    $lanIdx = numericKeys($lanRoot['LANEthernetInterfaceConfig'] ?? []);
     $lanIdx = array_slice($lanIdx, 0, 4);
     if (!$lanIdx) {
         $lanIdx = [1, 2, 3, 4];
     }
+
+    $ssidIdx = numericKeys($lanRoot['WLANConfiguration'] ?? []);
+    $ssidIdx = array_values(array_filter($ssidIdx, function ($i) { return $i >= 1 && $i <= 8; }));
+
     $autoBoundLan = $lanIdx;
-    $parameters['X_CT-COM_LanInterface'] = implode(',', array_map(function ($i) {
+    $autoBoundSsid = $ssidIdx;
+    $paths = array_map(function ($i) {
         return "InternetGatewayDevice.LANDevice.1.LANEthernetInterfaceConfig.{$i}";
-    }, $lanIdx));
+    }, $lanIdx);
+    foreach ($ssidIdx as $i) {
+        $paths[] = "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{$i}";
+    }
+    $parameters['X_CT-COM_LanInterface'] = implode(',', $paths);
 }
 
 // Susun parameter dengan nama sesuai vendor
@@ -300,10 +352,13 @@ foreach ($tasks as $i => $task) {
 }
 
 wanResponse(true, 'Perintah WAN dikirim ke ONU. Data akan muncul setelah ONU memproses (sekitar 1 menit).'
-    . ($autoBoundLan ? ' Binding LAN ' . implode(',', $autoBoundLan) . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
+    . ($manualBound ? ' Binding ' . implode(', ', $manualBound) . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
+    . ($autoBoundLan ? ' Binding LAN ' . implode(',', $autoBoundLan) . ($autoBoundSsid ? ' + SSID ' . implode(',', $autoBoundSsid) : ' (SSID WiFi tidak terbaca di data ONU, WiFi belum di-bind)') . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
     . ($noVlanApplied ? ' VLAN dikosongkan (0); cek kartu WAN setelah ONU memproses, kalau VLAN masih terisi berarti firmware menolak nilai 0.' : ''), [
     'no_vlan_requested' => $noVlanApplied,
     'auto_bound_lan' => $autoBoundLan,
+    'auto_bound_ssid' => $autoBoundSsid,
+    'manual_bound' => array_values($manualBound),
     'task_status' => 'queued',
     'vendor' => $isHuawei ? 'huawei' : 'zte',
     'connection_index' => $slot,
