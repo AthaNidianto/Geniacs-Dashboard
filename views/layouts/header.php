@@ -60,6 +60,12 @@
                 <span>Audit Log</span>
             </a>
         </li>
+        <li>
+            <a href="/watch.php" class="<?php echo ($currentPage ?? '') === 'watch' ? 'active' : ''; ?>" data-tooltip="Auto Refresh">
+                <i class="bi bi-arrow-repeat"></i>
+                <span>Auto Refresh</span>
+            </a>
+        </li>
         <?php endif; ?>
         <li>
             <a href="/logout.php" data-tooltip="Logout">

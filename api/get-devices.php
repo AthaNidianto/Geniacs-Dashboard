@@ -30,6 +30,9 @@ $genieacs = new GenieACS(
     $credentials['password']
 );
 
+// Auto Refresh perubahan ONU: dipasang otomatis ke GenieACS (sekali, di-throttle), setelah respons terkirim
+\App\WatchChanges::scheduleAutoEnsure($genieacs);
+
 // Get pagination parameters (optional)
 $limit = isset($_GET['limit']) ? (int)$_GET['limit'] : 100; // Default limit to 100 for performance
 $skip = isset($_GET['skip']) ? (int)$_GET['skip'] : 0;

@@ -214,6 +214,61 @@ class GenieACS
     }
 
     /**
+     * Preset / provision GenieACS (NBI). Dipakai fitur Auto Refresh (lib/WatchChanges.php).
+     */
+    public function getPresets(array $query = [])
+    {
+        $ep = '/presets/' . ($query ? '?query=' . rawurlencode(json_encode($query)) : '');
+        return $this->request($ep);
+    }
+
+    public function putPreset($name, array $body)
+    {
+        return $this->request('/presets/' . rawurlencode($name), 'PUT', $body);
+    }
+
+    public function deletePreset($name)
+    {
+        return $this->request('/presets/' . rawurlencode($name), 'DELETE');
+    }
+
+    public function getProvisions(array $query = [])
+    {
+        $ep = '/provisions/' . ($query ? '?query=' . rawurlencode(json_encode($query)) : '');
+        return $this->request($ep);
+    }
+
+    /**
+     * Simpan script provision. Isinya teks JavaScript mentah (bukan JSON), jadi tidak lewat request().
+     */
+    public function putProvision($name, $script)
+    {
+        $ch = curl_init($this->baseUrl . '/provisions/' . rawurlencode($name));
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_CUSTOMREQUEST, 'PUT');
+        curl_setopt($ch, CURLOPT_POSTFIELDS, $script);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, ['Content-Type: text/plain']);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+        if ($this->username && $this->password) {
+            curl_setopt($ch, CURLOPT_USERPWD, "{$this->username}:{$this->password}");
+        }
+        curl_exec($ch);
+        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $error = curl_error($ch);
+        curl_close($ch);
+        if ($error) {
+            return ['success' => false, 'error' => $error];
+        }
+        return ['success' => $httpCode >= 200 && $httpCode < 300, 'http_code' => $httpCode];
+    }
+
+    public function deleteProvision($name)
+    {
+        return $this->request('/provisions/' . rawurlencode($name), 'DELETE');
+    }
+
+    /**
      * Pasang satu tag ke device (POST /devices/:id/tags/:tag).
      */
     public function addTag($deviceId, $tag)

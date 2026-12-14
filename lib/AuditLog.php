@@ -40,6 +40,7 @@ class AuditLog
         'update-wifi-config'     => 'Ubah WiFi',
         'toggle-wifi'            => 'Aktif/nonaktifkan WiFi',
         'bind-wan'            => 'Bind LAN/SSID ke WAN',
+        'watch-changes'         => 'Auto Refresh ONU (aktif/nonaktif)',
         'update-lan-port'        => 'Ubah LAN port',
         'update-wan-config'      => 'Ubah WAN',
         'add-wan-config'         => 'Tambah WAN',
