@@ -7,6 +7,7 @@
  *          VLAN  -> X_HW_VLAN, Service -> X_HW_SERVICELIST, Bind -> X_HW_LANBIND.*
  * ZTE    : semua WAN ada di slot 1, WAN baru = instance berikutnya di slot itu
  *          VLAN  -> X_CT-COM_VLANID, Service -> X_CT-COM_ServiceList, Bind -> X_CT-COM_LanInterface
+ *          Firmware CMCC (mis. F663NV3A): X_CMCC_VLANIDMark/X_CMCC_VLANMode, X_CMCC_ServiceList, X_CMCC_LanInterface
  *
  * VLAN dan ServiceList opsional: kalau kosong tidak dikirim ke ONU.
  * Smart Queuing: semua task diantrekan tanpa connection_request, hanya task terakhir yang membangunkan ONU.
@@ -115,6 +116,18 @@ $wcd = $devRes['data'][0]['InternetGatewayDevice']['WANDevice']['1']['WANConnect
 $isHuawei = (strpos(json_encode($wcd), 'X_HW_') !== false)
     || (bool)preg_match('/[EH]G8|HUAWEI|^00259E-/i', rawurldecode($deviceId));
 
+// ZTE: sebagian firmware (mis. F663NV3A) memakai prefix X_CMCC_ untuk service list, VLAN, dan binding,
+// bukan X_CT-COM_. Nama X_CT-COM_* di firmware itu tidak ada dan diam-diam tidak berefek.
+$isCmcc = !$isHuawei && (strpos(json_encode($wcd), 'X_CMCC_') !== false);
+$zteSvcLeaf  = $isCmcc ? 'X_CMCC_ServiceList'   : 'X_CT-COM_ServiceList';
+$zteLanLeaf  = $isCmcc ? 'X_CMCC_LanInterface'  : 'X_CT-COM_LanInterface';
+$zteVlanLeaf = $isCmcc ? 'X_CMCC_VLANIDMark'    : 'X_CT-COM_VLANID';
+
+// ZTE PPPoE: nilai yang valid PPPoE_Routed/PPPoE_Bridged (PossibleConnectionTypes), bukan IP_Routed
+if (!$isHuawei && $connectionType === 'ppp' && (($parameters['ConnectionType'] ?? '') === 'IP_Routed')) {
+    $parameters['ConnectionType'] = 'PPPoE_Routed';
+}
+
 // Slot (WANConnectionDevice) yang ada
 $slots = array_values(array_filter(array_keys($wcd), function ($k) {
     return ctype_digit((string)$k);
@@ -183,6 +196,7 @@ if (!empty($input['bind_interfaces']) && is_array($input['bind_interfaces']) && 
 // Nilai manual (X_CT-COM_LanInterface / bind_interfaces) didahulukan.
 $autoBoundLan = [];
 $autoBoundSsid = [];
+$autoSkipped = [];
 if ($autoBindLan && empty($parameters['X_CT-COM_LanInterface'])) {
     $bindRes = $genieacs->getDevices(
         ['_id' => $deviceId], 1, 0,
@@ -206,6 +220,43 @@ if ($autoBindLan && empty($parameters['X_CT-COM_LanInterface'])) {
     }
     $ssidIdx = array_values(array_filter($ssidIdx, function ($i) { return $i >= 1 && $i <= 8; }));
 
+    // ZTE: port/SSID yang sudah di-bind ke WAN lain dilewati, karena ONU menolak mengaktifkan WAN
+    // yang berebut port dengan WAN lain.
+    if (!$isHuawei) {
+        $usedLan = [];
+        $usedSsid = [];
+        $scan = function ($node) use (&$scan, &$usedLan, &$usedSsid) {
+            foreach ((array)$node as $k => $v) {
+                if (!is_array($v)) {
+                    continue;
+                }
+                if (($k === 'X_CMCC_LanInterface' || $k === 'X_CT-COM_LanInterface') && isset($v['_value']) && is_string($v['_value'])) {
+                    foreach (preg_split('/[,;\s]+/', $v['_value']) as $ref) {
+                        if (preg_match('/LANEthernetInterfaceConfig\.(\d+)/', $ref, $m)) {
+                            $usedLan[intval($m[1])] = true;
+                        } elseif (preg_match('/WLANConfiguration\.(\d+)/', $ref, $m)) {
+                            $usedSsid[intval($m[1])] = true;
+                        }
+                    }
+                    continue;
+                }
+                $scan($v);
+            }
+        };
+        $scan($wcd);
+        foreach ($lanIdx as $i) {
+            if (isset($usedLan[$i])) {
+                $autoSkipped[] = "LAN {$i}";
+            }
+        }
+        foreach ($ssidIdx as $i) {
+            if (isset($usedSsid[$i])) {
+                $autoSkipped[] = "SSID {$i}";
+            }
+        }
+        $lanIdx = array_values(array_filter($lanIdx, function ($i) use ($usedLan) { return !isset($usedLan[$i]); }));
+        $ssidIdx = array_values(array_filter($ssidIdx, function ($i) use ($usedSsid) { return !isset($usedSsid[$i]); }));
+    }
     $autoBoundLan = $lanIdx;
     $autoBoundSsid = $ssidIdx;
     $paths = array_map(function ($i) {
@@ -214,7 +265,9 @@ if ($autoBindLan && empty($parameters['X_CT-COM_LanInterface'])) {
     foreach ($ssidIdx as $i) {
         $paths[] = "InternetGatewayDevice.LANDevice.1.WLANConfiguration.{$i}";
     }
-    $parameters['X_CT-COM_LanInterface'] = implode(',', $paths);
+    if ($paths) {
+        $parameters['X_CT-COM_LanInterface'] = implode(',', $paths);
+    }
 }
 
 // Susun parameter dengan nama sesuai vendor
@@ -231,7 +284,7 @@ foreach ($parameters as $key => $value) {
             if ($value === '' || $value === null || !is_numeric($value) || intval($value) < 1) {
                 break;
             }
-            $genieParams[$basePath . ($isHuawei ? '.X_HW_VLAN' : '.X_CT-COM_VLANID')] = intval($value);
+            $genieParams[$basePath . ($isHuawei ? '.X_HW_VLAN' : '.' . $zteVlanLeaf)] = intval($value);
             break;
 
         case 'X_CT-COM_ServiceList':
@@ -239,7 +292,7 @@ foreach ($parameters as $key => $value) {
             if ($value === '' || $value === null) {
                 break;
             }
-            $genieParams[$basePath . ($isHuawei ? '.X_HW_SERVICELIST' : '.X_CT-COM_ServiceList')] = (string)$value;
+            $genieParams[$basePath . ($isHuawei ? '.X_HW_SERVICELIST' : '.' . $zteSvcLeaf)] = (string)$value;
             break;
 
         case 'X_CT-COM_LanInterface':
@@ -255,7 +308,7 @@ foreach ($parameters as $key => $value) {
                     }
                 }
             } else {
-                $genieParams[$basePath . '.X_CT-COM_LanInterface'] = (string)$value;
+                $genieParams[$basePath . '.' . $zteLanLeaf] = (string)$value;
             }
             break;
 
@@ -288,7 +341,7 @@ $tasks[] = ['name' => 'addObject', 'objectName' => "{$wcdRoot}.{$slot}.{$subKey}
 
 // Format yang benar: [[path, value, type], ...]
 $boolLeaf = ['Enable', 'NATEnabled'];
-$uintLeaf = ['X_HW_VLAN', 'X_CT-COM_VLANID'];
+$uintLeaf = ['X_HW_VLAN', 'X_CT-COM_VLANID', 'X_CMCC_VLANIDMark', 'X_CMCC_VLANMode'];
 $values = [];
 foreach ($genieParams as $fullPath => $val) {
     $leaf = substr($fullPath, strrpos($fullPath, '.') + 1);
@@ -325,12 +378,17 @@ if ($isHuawei) {
     // ZTE menolak SELURUH perintah (cwmp.9003) kalau satu parameter saja ditolak.
     // Parameter inti dikirim satu paket, parameter tambahan (service/VLAN/bind) dikirim
     // satu per satu, jadi satu yang ditolak tidak membatalkan yang lain.
-    $coreLeaves = ['Name', 'Enable', 'ConnectionType', 'NATEnabled', 'Username', 'Password'];
+    // Enable dikirim PALING AKHIR (setelah service list, VLAN, binding): WAN baru bawaan ONU masih
+    // setengah jadi (VLAN 1, service kosong), dan ONU menolak Enable=true (9003) pada konfigurasi itu.
+    $coreLeaves = ['Name', 'ConnectionType', 'NATEnabled', 'Username', 'Password'];
     $core = [];
     $extras = [];
+    $zteEnable = null;
     foreach ($values as $v) {
         $leaf = substr($v[0], strrpos($v[0], '.') + 1);
-        if (in_array($leaf, $coreLeaves, true)) {
+        if ($leaf === 'Enable') {
+            $zteEnable = $v;
+        } elseif (in_array($leaf, $coreLeaves, true)) {
             $core[] = $v;
         } else {
             $extras[] = $v;
@@ -364,11 +422,20 @@ if ($isHuawei) {
 // "Paksa tanpa VLAN": ONU mengisi VLAN bawaan sendiri (sering 1) saat objek WAN dibuat. Tulis 0 sebagai
 // task TERPISAH, jadi kalau firmware menolak nilai 0 pembuatan WAN-nya tidak ikut batal.
 // Dilewati kalau user mengisi VLAN (VLAN yang diisi yang menang).
-$vlanLeaf = $isHuawei ? 'X_HW_VLAN' : 'X_CT-COM_VLANID';
+$vlanLeaf = $isHuawei ? 'X_HW_VLAN' : $zteVlanLeaf;
 $noVlanApplied = false;
 if ($noVlan && !isset($genieParams[$basePath . '.' . $vlanLeaf])) {
+    if ($isCmcc) {
+        // CMCC: VLANMode 0 = tanpa VLAN (sama seperti WAN internet yang sehat), VLANIDMark ikut 0
+        $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => [[$basePath . '.X_CMCC_VLANMode', 0, 'xsd:unsignedInt']]];
+    }
     $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => [[$basePath . '.' . $vlanLeaf, 0, 'xsd:unsignedInt']]];
     $noVlanApplied = true;
+}
+
+// ZTE: Enable terakhir, setelah semua konfigurasi WAN lengkap
+if (!$isHuawei && !empty($zteEnable)) {
+    $tasks[] = ['name' => 'setParameterValues', 'parameterValues' => [$zteEnable]];
 }
 
 // Refresh supaya dashboard langsung dapat data terbaru
@@ -436,6 +503,7 @@ wanResponse(true, 'Perintah WAN dikirim ke ONU. Data akan muncul setelah ONU mem
     . (!empty($bindSent) ? ' Binding LAN ' . implode(',', $bindSent['lan']) . ($bindSent['ssid'] ? ' + SSID ' . implode(',', $bindSent['ssid']) : '') . ' dikirim di sesi terpisah; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
     . ($bindDeferred ? ' Binding LAN/SSID akan dikirim otomatis setelah WAN terbentuk (sekitar 30 detik); biarkan halaman ini terbuka.' : '')
     . (($autoBoundLan && !$isHuawei) ? ' Binding LAN ' . implode(',', $autoBoundLan) . ($autoBoundSsid ? ' + SSID ' . implode(',', $autoBoundSsid) : ' (SSID WiFi tidak terbaca di data ONU, WiFi belum di-bind)') . ' ikut dikirim; cek kolom binding di kartu WAN setelah ONU memproses.' : '')
+    . (!empty($autoSkipped) ? ' Dilewati karena sudah dipakai WAN lain: ' . implode(', ', $autoSkipped) . '.' : '')
     . ($noVlanApplied ? ' VLAN dikosongkan (0); cek kartu WAN setelah ONU memproses, kalau VLAN masih terisi berarti firmware menolak nilai 0.' : ''), [
     'no_vlan_requested' => $noVlanApplied,
     'auto_bound_lan' => $autoBoundLan,
@@ -444,7 +512,8 @@ wanResponse(true, 'Perintah WAN dikirim ke ONU. Data akan muncul setelah ONU mem
     'bind_sent' => $bindSent ?? null,
     'manual_bound' => array_values($manualBound),
     'task_status' => 'queued',
-    'vendor' => $isHuawei ? 'huawei' : 'zte',
+    'vendor' => $isHuawei ? 'huawei' : ($isCmcc ? 'zte-cmcc' : 'zte'),
+    'auto_bind_skipped' => $autoSkipped,
     'connection_index' => $slot,
     'connection_instance' => $instance,
     'connection_type' => $connectionType,
